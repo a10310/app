@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">מתרגם מסך לעברית</string>
+    <string name="accessibility_service_name">מתרגם מסך – תרגום לעברית</string>
+    <string name="accessibility_service_description">קורא טקסט נגיש שמוצג באפליקציות אחרות ומציג את תרגומו לעברית בחלונית צפה. הטקסט נשלח לשירות תרגום באינטרנט.</string>
+</resources>
