@@ -13,9 +13,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
 
@@ -28,11 +26,36 @@ class ScreenTranslationService : AccessibilityService() {
     private var overlay: TextView? = null
     private var windowManager: WindowManager? = null
     private var lastScan = 0L
+    private var phrases: Map<String, String> = emptyMap()
+    private var words: Map<String, String> = emptyMap()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        loadDictionary()
         mainHandler.post { ensureOverlay() }
+    }
+
+    private fun loadDictionary() {
+        try {
+            val json = assets.open("he_dictionary.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(json)
+            phrases = root.getJSONObject("phrases").toStringMap()
+            words = root.getJSONObject("words").toStringMap()
+        } catch (_: Exception) {
+            phrases = emptyMap()
+            words = emptyMap()
+        }
+    }
+
+    private fun JSONObject.toStringMap(): Map<String, String> {
+        val result = HashMap<String, String>()
+        val keys = keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            result[key.lowercase(Locale.ROOT)] = optString(key)
+        }
+        return result
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -47,7 +70,7 @@ class ScreenTranslationService : AccessibilityService() {
         found.distinct().take(8).forEach { source ->
             if (!cache.containsKey(source) && pending.add(source)) {
                 worker.execute {
-                    val translated = translate(source)
+                    val translated = translateOffline(source)
                     pending.remove(source)
                     if (!translated.isNullOrBlank() && translated != source) {
                         cache[source] = translated
@@ -81,33 +104,29 @@ class ScreenTranslationService : AccessibilityService() {
         return value.any { it.isLetter() }
     }
 
-    private fun translate(source: String): String? {
-        var connection: HttpURLConnection? = null
-        return try {
-            val encoded = URLEncoder.encode(source, "UTF-8")
-            val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=autodetect%7Che")
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 7000
-                readTimeout = 7000
-                setRequestProperty("User-Agent", "ScreenHebrewTranslator/1.0")
-            }
-            if (connection.responseCode !in 200..299) return null
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(body)
-            val status = json.optInt("responseStatus", 0)
-            if (status != 200) null else json.optJSONObject("responseData")?.optString("translatedText")
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection?.disconnect()
+    // Fully local phrase lookup and word-by-word fallback. No network access is used.
+    private fun translateOffline(source: String): String? {
+        val normalized = source.trim().lowercase(Locale.ROOT)
+        phrases[normalized]?.let { return it }
+        val tokenRegex = Regex("[A-Za-z]+(?:'[A-Za-z]+)?|[^A-Za-z]+")
+        var translatedCount = 0
+        val result = tokenRegex.replace(source) { match ->
+            val token = match.value
+            if (token.firstOrNull()?.isLetter() == true && token.all { it.isLetter() || it == '\'' }) {
+                val replacement = words[token.lowercase(Locale.ROOT)]
+                if (replacement != null) {
+                    translatedCount++
+                    replacement
+                } else token
+            } else token
         }
+        return if (translatedCount > 0) result else null
     }
 
     private fun ensureOverlay() {
         if (overlay != null || windowManager == null) return
         val view = TextView(this).apply {
-            text = "מתרגם מסך פעיל – ממתין לטקסט…"
+            text = "מתרגם מסך פעיל – תרגום מקומי ללא אינטרנט"
             textSize = 15f
             setTextColor(Color.WHITE)
             setPadding(18, 14, 18, 14)
